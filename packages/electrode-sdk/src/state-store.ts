@@ -755,7 +755,7 @@ function applyPowerStatus(state: VehicleState, payload: unknown): void {
 }
 
 /** ZYX (yaw-pitch-roll) quaternion `{x,y,z,w}` to UI Euler degrees. */
-function quaternionToEuler(quat: Record<string, unknown> | undefined): Attitude | null {
+export function quaternionToEuler(quat: Record<string, unknown> | undefined): Attitude | null {
   if (!quat) {
     return null;
   }

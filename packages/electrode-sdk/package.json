@@ -5,7 +5,8 @@
   "private": true,
   "exports": {
     ".": "./src/index.ts",
-    "./transport": "./src/transport.ts"
+    "./transport": "./src/transport.ts",
+    "./mavlink": "./src/mavlink/index.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json --noEmit"
