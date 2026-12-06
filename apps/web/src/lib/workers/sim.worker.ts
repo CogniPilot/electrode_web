@@ -13,8 +13,6 @@ type StartMessage = {
   type: 'start';
   /** Zenoh endpoint (ws/... locator or JSON5 config) — same one the viewer uses. */
   endpoint: string;
-  /** Bundler-resolved URL for zenoh_wasm_bg.wasm. */
-  zenohWasmUrl: string;
   /** Modelica source (self-contained) and top-level model name. */
   modelSource: string;
   modelName: string;
@@ -149,7 +147,8 @@ async function start(msg: StartMessage): Promise<void> {
   // 2. Join the Zenoh network as a peer, like real hardware.
   post({ type: 'status', phase: 'connecting' });
   zenoh = await import('@cognipilot/zenoh-wasm');
-  await zenoh.default({ module_or_path: msg.zenohWasmUrl });
+  // The package resolves its .wasm next to itself; the build emits one copy shared by both workers.
+  await zenoh.default();
   zenoh.initPanicHook();
   const input = msg.endpoint.trim();
   session = input.startsWith('{') ? await zenoh.openWithConfig(input) : await zenoh.open(input);

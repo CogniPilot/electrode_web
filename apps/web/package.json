@@ -15,7 +15,6 @@
     "@electrode/flatbuffers": "0.1.0",
     "@electrode/sdk": "0.1.0",
     "@lucide/svelte": "*",
-    "cesium": "^1.142.0",
     "three": "^0.185.0"
   },
   "devDependencies": {
@@ -25,7 +24,6 @@
     "svelte": "^5.0.0",
     "svelte-check": "^4.0.0",
     "typescript": "^5.9.0",
-    "vite": "^8.0.0",
-    "vite-plugin-static-copy": "^4.1.1"
+    "vite": "^8.0.0"
   }
 }
