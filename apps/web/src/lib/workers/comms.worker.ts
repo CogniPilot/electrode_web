@@ -17,7 +17,6 @@ import {
   extractPlotSeriesUpdates,
   plotSeriesKey,
   SynapseLogRecorder,
-  ZenohWasmTransport,
   type ConnectionState,
   type GcsFrame,
   type PlotPacketDefinition,
@@ -27,7 +26,7 @@ import {
   type TransportMessage,
   type VehicleState
 } from '@electrode/sdk';
-import zenohWasmUrl from '../zenohWasmUrl';
+import { ZenohWasmTransport } from '@electrode/sdk/transport';
 
 type WorkerIn =
   | { type: 'connect'; mode: RuntimeMode; url: string; vehicleId: string }
@@ -172,7 +171,6 @@ function connect(nextMode: RuntimeMode, url: string): void {
   if (nextMode === 'zenoh') {
     zenoh = new ZenohWasmTransport(url, handleTransportMessage, postConnection, postCatalog, {
       vehicleId,
-      wasmUrl: zenohWasmUrl,
       onRawSample: handleRawSample
     });
     zenoh.connect().catch((error) => {
