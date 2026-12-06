@@ -109,7 +109,10 @@ mod tests {
 
     #[test]
     fn a_hostname_works_the_same_way() {
-        assert_eq!(locator_for(" qualisys.local ").as_deref(), Some("tcp/qualisys.local:7447"));
+        assert_eq!(
+            locator_for(" qualisys.local ").as_deref(),
+            Some("tcp/qualisys.local:7447")
+        );
     }
 
     /// A locator pasted from a working configuration must reach Zenoh byte for
@@ -125,7 +128,10 @@ mod tests {
 
     #[test]
     fn an_ipv6_literal_is_bracketed_before_the_port_is_appended() {
-        assert_eq!(locator_for("fd00::2").as_deref(), Some("tcp/[fd00::2]:7447"));
+        assert_eq!(
+            locator_for("fd00::2").as_deref(),
+            Some("tcp/[fd00::2]:7447")
+        );
         assert_eq!(
             locator_for("[fd00::2]:7448").as_deref(),
             Some("tcp/[fd00::2]:7448")

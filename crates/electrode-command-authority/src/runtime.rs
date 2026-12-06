@@ -301,7 +301,10 @@ impl CommandAuthority {
     /// open: a half-applied change that leaves the previous capture machine
     /// relaying would contradict what the operator is being shown.
     pub fn set_mocap_endpoint(&self, endpoint: Option<&str>) -> Result<()> {
-        let mut link = self.mocap.lock().map_err(|_| anyhow!("mocap lock poisoned"))?;
+        let mut link = self
+            .mocap
+            .lock()
+            .map_err(|_| anyhow!("mocap lock poisoned"))?;
         link.tear_down();
         link.error = None;
         link.endpoint = endpoint
