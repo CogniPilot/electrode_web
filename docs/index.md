@@ -20,7 +20,7 @@ Open `target/xtask/docs/main/index.html` after the build completes.
 
 The GitHub Pages workflow builds the same book into
 `apps/web/build/dev-book`, so updates to the app and documentation deploy
-together at `/electrode-web/dev-book/` when changes land on `main`.
+together at `/electrode_web/dev-book/` when changes land on `main`.
 
 ## Source Map
 
