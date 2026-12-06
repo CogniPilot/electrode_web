@@ -16,7 +16,7 @@ const config = {
       fallback: 'index.html'
     }),
     // Keep local Ground Station builds rooted at "/" by default. GitHub Pages
-    // builds set ELECTRODE_WEB_BASE_PATH=/electrode-web in CI.
+    // builds set ELECTRODE_WEB_BASE_PATH to /<repository name> in CI.
     paths: {
       base: deploymentBasePath(),
       relative: true
