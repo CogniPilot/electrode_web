@@ -27,6 +27,7 @@ import {
   type VehicleState
 } from '@electrode/sdk';
 import { ZenohWasmTransport } from '@electrode/sdk/transport';
+import { MavlinkSession, openMavlinkLink, type MavlinkLink } from '@electrode/sdk/mavlink';
 
 type WorkerIn =
   | { type: 'connect'; mode: RuntimeMode; url: string; vehicleId: string }
@@ -44,7 +45,9 @@ type WorkerIn =
   | { type: 'playReplay' }
   | { type: 'pauseReplay' }
   | { type: 'seekReplay'; cursorMs: number }
-  | { type: 'setReplaySpeed'; speed: number };
+  | { type: 'setReplaySpeed'; speed: number }
+  | { type: 'mavlinkConsole'; text: string }
+  | { type: 'mavlinkConsoleClose' };
 
 type VirtualManualInput = {
   roll: number;
@@ -72,6 +75,13 @@ let vehicleId = 'electrode-01';
 let state: VehicleState = createInitialVehicleState(vehicleId);
 let mode: RuntimeMode = 'zenoh';
 let zenoh: ZenohWasmTransport | null = null;
+// MAVLink mode: the link, the session on it, its heartbeat, and a state post at most every 100 ms.
+let mavlinkLink: MavlinkLink | null = null;
+let mavlinkSession: MavlinkSession | null = null;
+let mavlinkTimer: ReturnType<typeof setInterval> | null = null;
+let mavlinkStateDirty = false;
+const MAVLINK_STATE_POST_MS = 100;
+const MAVLINK_HEARTBEAT_MS = 1000;
 let staleTimer: ReturnType<typeof setInterval> | null = null;
 let replayTimer: ReturnType<typeof setInterval> | null = null;
 let recording = false;
@@ -110,6 +120,10 @@ ctx.addEventListener('message', (event: MessageEvent<WorkerIn>) => {
     connect(message.mode, message.url);
   } else if (message.type === 'disconnect') {
     disconnect();
+  } else if (message.type === 'mavlinkConsole') {
+    mavlinkSession?.console.write(message.text);
+  } else if (message.type === 'mavlinkConsoleClose') {
+    mavlinkSession?.console.close();
   } else if (message.type === 'setSubscriptions') {
     zenoh?.setSubscriptions(message.keys);
   } else if (message.type === 'setMocapDisplaySource') {
@@ -185,6 +199,11 @@ function connect(nextMode: RuntimeMode, url: string): void {
     return;
   }
 
+  if (nextMode === 'mavlink') {
+    connectMavlink(url);
+    return;
+  }
+
   if (nextMode === 'replay') {
     if (replayFrames.length === 0) {
       loadReplay();
@@ -194,6 +213,38 @@ function connect(nextMode: RuntimeMode, url: string): void {
   }
 }
 
+function connectMavlink(url: string): void {
+  const session = new MavlinkSession((bytes) => mavlinkLink?.send(bytes));
+  mavlinkSession = session;
+  try {
+    mavlinkLink = openMavlinkLink(
+      url,
+      (bytes) => {
+        const output = session.receive(state, bytes);
+        if (output) ctx.postMessage({ type: 'mavlinkConsole', text: output });
+        mavlinkStateDirty = true;
+      },
+      (status, message) => postConnection({ mode, status, url, message })
+    );
+  } catch (error) {
+    postConnection({ mode, status: 'error', url, message: error instanceof Error ? error.message : String(error) });
+    return;
+  }
+  session.heartbeat();
+  let sinceHeartbeat = 0;
+  mavlinkTimer = setInterval(() => {
+    sinceHeartbeat += MAVLINK_STATE_POST_MS;
+    if (sinceHeartbeat >= MAVLINK_HEARTBEAT_MS) {
+      sinceHeartbeat = 0;
+      session.heartbeat();
+    }
+    if (mavlinkStateDirty) {
+      mavlinkStateDirty = false;
+      postState();
+    }
+  }, MAVLINK_STATE_POST_MS);
+}
+
 function disconnect(post = true): void {
   stopVirtualManualTimer();
   if (runtimeRefreshTimer !== null) clearTimeout(runtimeRefreshTimer);
@@ -201,6 +252,11 @@ function disconnect(post = true): void {
   pendingRuntimeParameters.clear();
   zenoh?.disconnect().catch(() => {});
   zenoh = null;
+  mavlinkLink?.close();
+  mavlinkLink = null;
+  mavlinkSession = null;
+  clearTimer(mavlinkTimer);
+  mavlinkTimer = null;
   clearTimer(staleTimer);
   clearTimer(replayTimer);
   staleTimer = null;
