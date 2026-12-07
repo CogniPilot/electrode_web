@@ -60,8 +60,8 @@ jobs:
 
   ui-smoke:
     name: UI smoke test
-    # Playwright 1.56.1 has no Firefox build for ubuntu-latest (26.04), so
-    # this job is pinned, as ocean_web pins its Playwright jobs.
+    # Playwright has no Firefox build for ubuntu-latest (26.04), so this job is
+    # pinned, as ocean_web pins its Playwright jobs.
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -81,9 +81,16 @@ jobs:
       - run: nix develop --command npm run build
         env:
           ELECTRODE_WEB_BASE_PATH: /${{ github.event.repository.name }}
-      - run: nix develop --command npm install --no-save playwright@1.56.1
-      - run: nix develop --command npx playwright install --with-deps firefox
-      - run: nix develop --command npm run smoke:ui
+      # Playwright runs outside the Nix shell: its browser install stalls
+      # after the download when run inside `nix develop`, and completes in
+      # seconds outside it.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm install --no-save playwright@1.59.1
+      - run: npx playwright install --with-deps firefox
+      - run: npm run smoke:ui
         env:
           ELECTRODE_WEB_BASE_PATH: /${{ github.event.repository.name }}
 
