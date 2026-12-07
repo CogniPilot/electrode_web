@@ -27,7 +27,7 @@ import {
   type VehicleState
 } from '@electrode/sdk';
 import { ZenohWasmTransport } from '@electrode/sdk/transport';
-import { MavlinkSession, openMavlinkLink, type MavlinkLink } from '@electrode/sdk/mavlink';
+import { isTrustedLocalAddress, READ_ONLY, MavlinkSession, openMavlinkLink, type MavlinkLink } from '@electrode/sdk/mavlink';
 
 type WorkerIn =
   | { type: 'connect'; mode: RuntimeMode; url: string; vehicleId: string }
@@ -121,7 +121,8 @@ ctx.addEventListener('message', (event: MessageEvent<WorkerIn>) => {
   } else if (message.type === 'disconnect') {
     disconnect();
   } else if (message.type === 'mavlinkConsole') {
-    mavlinkSession?.console.write(message.text);
+    if (mavlinkSession?.console.enabled) mavlinkSession.console.write(message.text);
+    else if (mavlinkSession) ctx.postMessage({ type: 'mavlinkConsole', text: READ_ONLY + '\n' });
   } else if (message.type === 'mavlinkConsoleClose') {
     mavlinkSession?.console.close();
   } else if (message.type === 'setSubscriptions') {
@@ -214,7 +215,9 @@ function connect(nextMode: RuntimeMode, url: string): void {
 }
 
 function connectMavlink(url: string): void {
-  const session = new MavlinkSession((bytes) => mavlinkLink?.send(bytes));
+  const writable = isTrustedLocalAddress(url);
+  const session = new MavlinkSession((bytes) => mavlinkLink?.send(bytes), undefined, undefined, writable);
+  if (!writable) ctx.postMessage({ type: 'mavlinkConsole', text: READ_ONLY + '\n' });
   mavlinkSession = session;
   try {
     mavlinkLink = openMavlinkLink(
@@ -230,13 +233,13 @@ function connectMavlink(url: string): void {
     postConnection({ mode, status: 'error', url, message: error instanceof Error ? error.message : String(error) });
     return;
   }
-  session.heartbeat();
+  if (writable) session.heartbeat();
   let sinceHeartbeat = 0;
   mavlinkTimer = setInterval(() => {
     sinceHeartbeat += MAVLINK_STATE_POST_MS;
     if (sinceHeartbeat >= MAVLINK_HEARTBEAT_MS) {
       sinceHeartbeat = 0;
-      session.heartbeat();
+      if (writable) session.heartbeat();
     }
     if (mavlinkStateDirty) {
       mavlinkStateDirty = false;

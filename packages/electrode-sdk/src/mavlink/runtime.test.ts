@@ -61,4 +61,16 @@ describe('MAVLink runtime', () => {
     expect(frame).toMatchObject({ version: 1, seq: 5, msgid: 0 });
     expect(decodeMessage(Heartbeat, frame.payload)).toMatchObject({ custom_mode: 4, base_mode: 0x81 });
   });
+
+  it('drops a MAVLink 2 frame with an incompatibility flag it does not know', () => {
+    const good = frameMessage(Heartbeat, encodeMessage(Heartbeat, { type: 2, autopilot: 12, base_mode: 0, custom_mode: 0, system_status: 4, mavlink_version: 3 }), 1, 1, 0);
+    const flagged = Uint8Array.from(good);
+    flagged[2] = 0x02;
+    const crc = x25([new Heartbeat()._crc_extra], x25(flagged.subarray(1, flagged.length - 2)));
+    flagged[flagged.length - 2] = crc & 0xff;
+    flagged[flagged.length - 1] = crc >> 8;
+    const parser = new MavlinkParser(MESSAGES_BY_ID);
+    expect(parser.push(Uint8Array.from([...flagged, ...good])).map((frame) => frame.seq)).toEqual([0]);
+    expect(parser.incompatible).toBe(1);
+  });
 });

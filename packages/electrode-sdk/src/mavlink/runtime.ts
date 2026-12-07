@@ -190,6 +190,7 @@ export function frameMessage(cls: MessageClass, payload: Uint8Array, system: num
 export class MavlinkParser {
   public crcErrors = 0;
   public unknown = 0;
+  public incompatible = 0;
   private pending = new Uint8Array(0);
 
   constructor(private readonly registry: Map<number, MessageClass>) {}
@@ -215,6 +216,8 @@ export class MavlinkParser {
       const crc = x25([new cls()._crc_extra], x25(all.subarray(i + 1, i + headerLength + length)));
       const sent = all[i + headerLength + length] | (all[i + headerLength + length + 1] << 8);
       if (crc !== sent) { this.crcErrors++; i++; continue; }
+      // MAVLink 2: a frame with an incompatibility flag this parser doesn't know (only signing is known) is dropped.
+      if (v2 && all[i + 2] & ~1) { this.incompatible++; i += total; continue; }
       frames.push({
         version: v2 ? 2 : 1,
         seq: all[i + (v2 ? 4 : 2)],

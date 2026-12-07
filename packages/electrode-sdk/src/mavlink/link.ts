@@ -16,6 +16,15 @@ export function mavlinkBytesOf(data: unknown): Uint8Array | null {
   return message.type === 'mavlink' && message.bytes instanceof Uint8Array ? message.bytes : null;
 }
 
+/**
+ * Whether this browser may write to the vehicle on a link. Only a same-origin broadcast: channel qualifies: it never
+ * leaves this browser. A WebSocket, even to localhost, may be a proxy to a vehicle on the network, where commands go
+ * only through electrode-command-authority's checked path, so a ws:// or wss:// link is read-only.
+ */
+export function isTrustedLocalAddress(address: string): boolean {
+  return address.startsWith('broadcast:') && address.length > 'broadcast:'.length;
+}
+
 export function openMavlinkLink(
   address: string,
   onBytes: (bytes: Uint8Array) => void,

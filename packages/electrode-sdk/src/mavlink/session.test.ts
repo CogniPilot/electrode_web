@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createInitialVehicleState } from '../state-store';
-import { mavlinkBytesOf, openMavlinkLink } from './link';
+import { isTrustedLocalAddress, mavlinkBytesOf, openMavlinkLink } from './link';
+import { OUTPUT_LIMIT, READ_ONLY } from './console';
 import { Heartbeat, MESSAGES_BY_ID, SerialControl } from './messages';
 import { decodeMessage, encodeMessage, frameMessage, MavlinkParser } from './runtime';
 import { MavlinkSession } from './session';
@@ -11,7 +12,7 @@ const vehicleFrame = (cls: typeof Heartbeat | typeof SerialControl, values: Reco
 describe('MAVLink session and link', () => {
   it('sends as system 254 and feeds one parse to state and console', () => {
     const out: Uint8Array[] = [];
-    const session = new MavlinkSession((bytes) => out.push(bytes));
+    const session = new MavlinkSession((bytes) => out.push(bytes), undefined, undefined, true);
     session.heartbeat();
     session.console.write('ls\n');
     const sent = new MavlinkParser(MESSAGES_BY_ID).push(Uint8Array.from(out.flatMap((b) => [...b])));
@@ -60,5 +61,34 @@ describe('MAVLink session and link', () => {
   it('refuses an address it does not know', () => {
     expect(() => openMavlinkLink('udp://1.2.3.4:14550', () => {}, () => {})).toThrow(/Not a MAVLink address/);
     expect(() => openMavlinkLink('broadcast:', () => {}, () => {})).toThrow(/channel name/);
+  });
+
+  it('sends to the vehicle only on the in-browser broadcast link', () => {
+    expect(isTrustedLocalAddress('broadcast:sitl')).toBe(true);
+    for (const address of ['broadcast:', 'ws://localhost:5760', 'ws://127.0.0.1:5760', 'wss://[::1]:5760', 'ws://192.168.1.20:5760', 'wss://drone.local/mavlink']) {
+      expect(isTrustedLocalAddress(address), address).toBe(false);
+    }
+    // A WebSocket link, localhost included, is read-only: no shell input, no heartbeat, nothing written.
+    const out: Uint8Array[] = [];
+    const session = new MavlinkSession((bytes) => out.push(bytes), undefined, undefined, isTrustedLocalAddress('ws://localhost:5760'));
+    expect(() => session.console.write('param set MPC_XY_VEL_MAX 20\n')).toThrow(READ_ONLY);
+    expect(() => session.heartbeat()).toThrow(READ_ONLY);
+    session.console.close();
+    expect(out).toEqual([]);
+    // It still reads the vehicle.
+    const state = createInitialVehicleState();
+    session.receive(state, vehicleFrame(Heartbeat, { type: 2, autopilot: 12, base_mode: 0, custom_mode: 0, system_status: 4, mavlink_version: 3 }));
+    expect(session.vehicle.system).toBe(1);
+  });
+
+  it('keeps the last 64 KB of shell output', () => {
+    const session = new MavlinkSession(() => {}, undefined, undefined, true);
+    const chunk = Array.from(new TextEncoder().encode('x'.repeat(70)));
+    const state = createInitialVehicleState();
+    session.receive(state, vehicleFrame(Heartbeat, { type: 2, autopilot: 12, base_mode: 0, custom_mode: 0, system_status: 4, mavlink_version: 3 }));
+    for (let i = 0; i < 1000; i++) {
+      session.receive(state, vehicleFrame(SerialControl, { device: 10, flags: 1, timeout: 0, baudrate: 0, count: 70, data: chunk }));
+    }
+    expect(session.console.output.length).toBe(OUTPUT_LIMIT);
   });
 });

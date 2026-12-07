@@ -3,7 +3,7 @@
 // SITL page is itself a ground station at 255 on the same vehicle.
 import type { VehicleState } from '../types';
 import { MavlinkVehicle } from './adapter';
-import { MavlinkConsole } from './console';
+import { MavlinkConsole, READ_ONLY } from './console';
 import { Heartbeat } from './messages';
 import { encodeMessage, frameMessage, type MessageClass } from './runtime';
 
@@ -18,12 +18,16 @@ export class MavlinkSession {
   constructor(
     private readonly write: (bytes: Uint8Array) => void,
     readonly system = GCS_SYSTEM_ID,
-    readonly component = GCS_COMPONENT_ID
+    readonly component = GCS_COMPONENT_ID,
+    /** Whether anything may be sent to the vehicle: only on a trusted-local link (isTrustedLocalAddress). */
+    readonly writable = false
   ) {
-    this.console = new MavlinkConsole((cls, values) => this.send(cls, values));
+    this.console = new MavlinkConsole((cls, values) => this.send(cls, values), writable);
   }
 
+  /** Send a message to the vehicle; refused, with nothing sent, on a read-only link. */
   send(cls: MessageClass, values: Record<string, number | number[] | string>): void {
+    if (!this.writable) throw new Error(READ_ONLY);
     this.write(frameMessage(cls, encodeMessage(cls, values), this.system, this.component, this.seq++));
   }
 
