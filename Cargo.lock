@@ -757,10 +757,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "electrode-log"
-version = "0.1.0"
-
-[[package]]
 name = "electrode-manual-control-bridge"
 version = "0.1.0"
 dependencies = [

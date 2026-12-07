@@ -5,7 +5,6 @@ members = [
   "crates/electrode-fake-sim",
   "crates/electrode-ground-bridge",
   "crates/electrode-ground-station",
-  "crates/electrode-log",
   "crates/electrode-manual-control-bridge",
   "crates/electrode-ppm-bridge",
   "crates/electrode-telemetry-bridge",
