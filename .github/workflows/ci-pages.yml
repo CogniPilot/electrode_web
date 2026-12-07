@@ -40,6 +40,13 @@ jobs:
       - run: nix develop --command npm run build
         env:
           ELECTRODE_WEB_BASE_PATH: /${{ github.event.repository.name }}
+      - name: UI smoke test (Playwright Firefox)
+        run: |
+          nix develop --command npm install --no-save playwright@1.56.1
+          nix develop --command npx playwright install --with-deps firefox
+          nix develop --command npm run smoke:ui
+        env:
+          ELECTRODE_WEB_BASE_PATH: /${{ github.event.repository.name }}
       - name: Install mdBook
         run: nix develop --command cargo install mdbook --version "$(awk -F= '/^MDBOOK_VERSION=/{print $2}' tools.lock)" --locked
       - name: Build developer book

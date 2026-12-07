@@ -18,6 +18,7 @@
     "lint:rust-files": "node scripts/check-rust-file-lines.mjs",
     "test": "vitest run",
     "verify:pages": "node scripts/verify-pages-build.mjs",
+    "smoke:ui": "node scripts/smoke-ui.mjs",
     "ci": "npm run lint && npm run test && npm run check && npm run build && npm run verify:pages",
     "station": "npm run build && cargo build -p electrode-manual-control-bridge -p electrode-ppm-bridge -p electrode-telemetry-bridge && ELECTRODE_GCS_TELEMETRY_ZENOH_CONNECT=tcp/192.168.10.2:7447 cargo run -p electrode-ground-station --",
     "ground-station": "cargo build -p electrode-manual-control-bridge -p electrode-ppm-bridge -p electrode-telemetry-bridge && ELECTRODE_GCS_TELEMETRY_ZENOH_CONNECT=tcp/192.168.10.2:7447 cargo run -p electrode-ground-station --",
