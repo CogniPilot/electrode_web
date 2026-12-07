@@ -40,13 +40,6 @@ jobs:
       - run: nix develop --command npm run build
         env:
           ELECTRODE_WEB_BASE_PATH: /${{ github.event.repository.name }}
-      - name: UI smoke test (Playwright Firefox)
-        run: |
-          nix develop --command npm install --no-save playwright@1.56.1
-          nix develop --command npx playwright install --with-deps firefox
-          nix develop --command npm run smoke:ui
-        env:
-          ELECTRODE_WEB_BASE_PATH: /${{ github.event.repository.name }}
       - name: Install mdBook
         run: nix develop --command cargo install mdbook --version "$(awk -F= '/^MDBOOK_VERSION=/{print $2}' tools.lock)" --locked
       - name: Build developer book
@@ -64,6 +57,35 @@ jobs:
         uses: actions/upload-pages-artifact@v4
         with:
           path: apps/web/build
+
+  ui-smoke:
+    name: UI smoke test
+    # Playwright 1.56.1 has no Firefox build for ubuntu-latest (26.04), so
+    # this job is pinned, as ocean_web pins its Playwright jobs.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: DeterminateSystems/determinate-nix-action@v3
+
+      - name: Cache npm
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
+
+      - run: nix develop --command npm ci
+      - run: nix develop --command npm run build
+        env:
+          ELECTRODE_WEB_BASE_PATH: /${{ github.event.repository.name }}
+      - run: nix develop --command npm install --no-save playwright@1.56.1
+      - run: nix develop --command npx playwright install --with-deps firefox
+      - run: nix develop --command npm run smoke:ui
+        env:
+          ELECTRODE_WEB_BASE_PATH: /${{ github.event.repository.name }}
 
   rust:
     name: Rust
@@ -86,7 +108,7 @@ jobs:
   pages:
     name: Deploy Pages
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [js, rust]
+    needs: [js, ui-smoke, rust]
     runs-on: ubuntu-latest
     permissions:
       contents: read
