@@ -10,6 +10,7 @@
   import RcMappingPanel from '$lib/components/RcMappingPanel.svelte';
   import PpmHardwarePanel from '$lib/components/PpmHardwarePanel.svelte';
   import SimulationPanel from '$lib/components/SimulationPanel.svelte';
+  import MavlinkConsolePanel from '$lib/components/MavlinkConsolePanel.svelte';
   import { detectGroundStation, isGroundStation } from '$lib/capabilities';
   import {
     fetchDevices,
@@ -79,7 +80,8 @@
     | { type: 'topicCatalog'; catalog: TopicCatalog }
     | { type: 'runtimeCommandStatus'; status: 'sent' | 'error'; message: string }
     | { type: 'runtimeParameterValue'; name: string; value: number }
-    | { type: 'replay'; replay: ReplayState };
+    | { type: 'replay'; replay: ReplayState }
+    | { type: 'mavlinkConsole'; text: string };
 
   type MapViewMode = '2d' | '3d';
   type VehicleKind = 'quadrotor' | 'fixedwing';
@@ -259,7 +261,11 @@
   // and isolating one means hiding the other rather than promoting it.
   let showTelemetryView = true;
   let showMocapView = true;
-  let runtimeMode: RuntimeMode = 'zenoh';
+  // ?mavlink=broadcast:<name> (the SITL page's channel) or ?mavlink=ws://… picks the MAVLink link instead of Zenoh.
+  const mavlinkAddress = initialMavlinkAddress();
+  let runtimeMode: RuntimeMode = mavlinkAddress ? 'mavlink' : 'zenoh';
+  /** The vehicle shell's output, last 20,000 characters. */
+  let consoleOutput = '';
   let mapViewMode: MapViewMode = initialMapViewMode();
   let selectedVehicleType: VehicleKind =
     initialDashboardProfile() === 'drone' ? 'quadrotor' : 'fixedwing';
@@ -843,6 +849,8 @@
         runtimeCommandStatus = `refreshed ${Object.keys(runtimeParameterValues).length} parameters`;
       } else if (message.type === 'replay') {
         replay = message.replay;
+      } else if (message.type === 'mavlinkConsole') {
+        consoleOutput = (consoleOutput + message.text).slice(-20000);
       }
     });
 
@@ -879,8 +887,19 @@
   }
 
   function connect(): void {
-    const url = zenohEndpoint;
+    const url = runtimeMode === 'mavlink' ? mavlinkAddress : zenohEndpoint;
     worker?.postMessage({ type: 'connect', mode: runtimeMode, url, vehicleId });
+  }
+
+  function initialMavlinkAddress(): string {
+    if (typeof window === 'undefined') {
+      return '';
+    }
+    return new URLSearchParams(window.location.search).get('mavlink') ?? '';
+  }
+
+  function sendConsole(text: string): void {
+    worker?.postMessage({ type: 'mavlinkConsole', text });
   }
 
   function initialMapViewMode(): MapViewMode {
@@ -2066,6 +2085,9 @@ disconnects the link."
       </div>
     </section>
 
+    {#if runtimeMode === 'mavlink'}
+      <MavlinkConsolePanel output={consoleOutput} onSend={sendConsole} />
+    {:else}
     <section class="panel replay-panel">
       <div class="panel-heading">
         <div>
@@ -2103,6 +2125,7 @@ disconnects the link."
         <strong>{replay.speed.toFixed(2)}x</strong>
       </label>
     </section>
+    {/if}
 
     <section class="panel recording-panel">
       <div class="panel-heading">

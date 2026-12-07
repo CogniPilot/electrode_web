@@ -1,4 +1,4 @@
-export type RuntimeMode = 'zenoh' | 'replay';
+export type RuntimeMode = 'zenoh' | 'replay' | 'mavlink';
 export type Priority = 'low' | 'normal' | 'high' | 'critical';
 export type Severity = 'info' | 'warning' | 'error';
 
