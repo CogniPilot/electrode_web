@@ -12,6 +12,12 @@ import {
   encodeRuntimeParameter,
   encodeRuntimeParameterGet,
   encodeRuntimeTrajectory,
+  isOceanEnu,
+  oceanTelemetryFrames,
+  oceanWaypointPacket,
+  type OceanEnu,
+  type OceanRdd2Command,
+  type OceanRdd2Telemetry,
   decodeRuntimeParameterReply,
   decodeSynapseLogFrames,
   extractPlotSeriesUpdates,
@@ -32,6 +38,8 @@ import { isTrustedLocalAddress, READ_ONLY, MavlinkSession, openMavlinkLink, type
 type WorkerIn =
   | { type: 'connect'; mode: RuntimeMode; url: string; vehicleId: string }
   | { type: 'disconnect' }
+  | { type: 'connectOcean'; port: MessagePort }
+  | { type: 'oceanCommand'; command: OceanRdd2Command; waypoints?: OceanEnu[] }
   | { type: 'setSubscriptions'; keys: string[] }
   | { type: 'setMocapDisplaySource'; source: 'auto' | 'raw' | 'external' }
   | { type: 'virtualManual'; enabled: boolean; input?: VirtualManualInput }
@@ -82,6 +90,10 @@ let mavlinkTimer: ReturnType<typeof setInterval> | null = null;
 let mavlinkStateDirty = false;
 const MAVLINK_STATE_POST_MS = 100;
 const MAVLINK_HEARTBEAT_MS = 1000;
+let oceanPort: MessagePort | null = null;
+let oceanLastTelemetry = -Infinity;
+let oceanCommandId = 0;
+let pendingOceanCommand: { id: number; timer: ReturnType<typeof setTimeout> } | null = null;
 let staleTimer: ReturnType<typeof setInterval> | null = null;
 let replayTimer: ReturnType<typeof setInterval> | null = null;
 let recording = false;
@@ -118,6 +130,10 @@ ctx.addEventListener('message', (event: MessageEvent<WorkerIn>) => {
   if (message.type === 'connect') {
     vehicleId = message.vehicleId || vehicleId;
     connect(message.mode, message.url);
+  } else if (message.type === 'connectOcean') {
+    connectOcean(message.port);
+  } else if (message.type === 'oceanCommand') {
+    sendOceanCommand(message.command, message.waypoints);
   } else if (message.type === 'disconnect') {
     disconnect();
   } else if (message.type === 'mavlinkConsole') {
@@ -142,7 +158,7 @@ ctx.addEventListener('message', (event: MessageEvent<WorkerIn>) => {
     recording = true;
     recorder = new SynapseLogRecorder({
       vehicleId,
-      source: `electrode-web/${mode}`,
+      source: oceanPort ? 'ocean-web/rdd2' : `electrode-web/${mode}`,
       description: `electrode ${vehicleId} ${mode} session`
     });
     ctx.postMessage({ type: 'recording', recording, count: recorder.frameCount });
@@ -248,7 +264,98 @@ function connectMavlink(url: string): void {
   }, MAVLINK_STATE_POST_MS);
 }
 
+function connectOcean(port: MessagePort): void {
+  disconnect(false);
+  oceanPort = port;
+  vehicleId = 'ocean-rdd2';
+  state = createInitialVehicleState(vehicleId);
+  resetPlotState();
+  startStaleTimer();
+  let frameSequence = 0;
+  let missionId = 0;
+  let lastRoute = '';
+  port.onmessage = ({ data }: MessageEvent<unknown>) => {
+    if (oceanPort !== port || !data || typeof data !== 'object') return;
+    const message = data as Record<string, unknown>;
+    if (message.type === 'commandResult') {
+      if (pendingOceanCommand && message.id === pendingOceanCommand.id &&
+        typeof message.ok === 'boolean' && typeof message.message === 'string') {
+        finishOceanCommand(message.message, message.ok);
+      }
+      return;
+    }
+    if (message.type !== 'telemetry' || typeof message.time !== 'number' ||
+      !Number.isFinite(message.time) || message.time < 0 ||
+      !isOceanEnu(message.position) || !isOceanEnu(message.velocity) || !isOceanEnu(message.attitude) ||
+      typeof message.armed !== 'boolean' || !message.mission || typeof message.mission !== 'object') {
+      return;
+    }
+    const route = message.mission as Record<string, unknown>;
+    if (!Array.isArray(route.waypoints) || route.waypoints.length > 7 ||
+      !Array.from(route.waypoints).every(isOceanEnu)) return;
+    const waypoints = route.waypoints as OceanEnu[];
+    const missionState = route.state === 'active' || route.state === 'complete' ? route.state :
+      route.state === 'paused' || route.state === 'holding' ? 'paused' : 'idle';
+    const sequence = typeof route.sequence === 'number' && Number.isInteger(route.sequence) ?
+      Math.max(0, Math.min(waypoints.length - 1, route.sequence)) : 0;
+    const routeKey = JSON.stringify(waypoints);
+    const publishWaypoints = routeKey !== lastRoute;
+    if (publishWaypoints) {
+      lastRoute = routeKey;
+      missionId++;
+      if (waypoints.length === 0) state.mission = null;
+    }
+    oceanLastTelemetry = performance.now();
+    const now = Date.now();
+    const snapshot: OceanRdd2Telemetry = {
+      type: 'telemetry', time: message.time, position: message.position, velocity: message.velocity,
+      attitude: message.attitude, armed: message.armed, mission: { state: missionState, sequence, waypoints }
+    };
+    applyFrames(oceanTelemetryFrames(snapshot, {
+      sequence: ++frameSequence, sourceTimeNs: snapshot.time * 1e9,
+      receiveTimeNs: now * 1e6, expireTimeNs: 0, vehicleId, schemaVersion: 1,
+      messageType: '', priority: 'normal', streamId: 'ocean-rdd2'
+    }, missionId, publishWaypoints));
+  };
+  port.start();
+  postState();
+}
+
+function finishOceanCommand(message: string, ok: boolean): void {
+  if (pendingOceanCommand) clearTimeout(pendingOceanCommand.timer);
+  pendingOceanCommand = null;
+  ctx.postMessage({ type: 'oceanCommandStatus', pending: false, ok, message: message.slice(0, 200) });
+}
+
+function sendOceanCommand(command: OceanRdd2Command, waypoints: OceanEnu[] = []): void {
+  if (!oceanPort || performance.now() - oceanLastTelemetry > 2400) {
+    finishOceanCommand('Waiting for live Ocean Web telemetry.', false);
+    return;
+  }
+  if (pendingOceanCommand) return;
+  const id = ++oceanCommandId;
+  let message;
+  try {
+    message = command === 'upload'
+      ? { type: 'command', id, command, waypoints: oceanWaypointPacket(waypoints, id) }
+      : { type: 'command', id, command };
+  } catch (error) {
+    finishOceanCommand(error instanceof Error ? error.message : 'Invalid trajectory.', false);
+    return;
+  }
+  oceanPort.postMessage(message);
+  pendingOceanCommand = {
+    id, timer: setTimeout(() => finishOceanCommand('Ocean Web did not acknowledge the command.', false), 3500)
+  };
+  ctx.postMessage({ type: 'oceanCommandStatus', pending: true, ok: true, message: 'Waiting for Ocean Web…' });
+}
+
 function disconnect(post = true): void {
+  oceanPort?.close();
+  oceanPort = null;
+  oceanLastTelemetry = -Infinity;
+  if (pendingOceanCommand) clearTimeout(pendingOceanCommand.timer);
+  pendingOceanCommand = null;
   stopVirtualManualTimer();
   if (runtimeRefreshTimer !== null) clearTimeout(runtimeRefreshTimer);
   runtimeRefreshTimer = null;
