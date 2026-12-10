@@ -1,4 +1,5 @@
 export * from './mocap-encode';
+export * from './ocean-rdd2';
 export * from './plotting';
 export * from './replay';
 export * from './runtime-control';

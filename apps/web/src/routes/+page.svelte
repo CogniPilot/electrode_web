@@ -58,6 +58,8 @@
     type Attitude,
     type ConnectionState,
     type MissionWaypoint,
+    type OceanEnu,
+    type OceanRdd2Command,
     type Pose,
     type PlotFieldDefinition,
     type PlotPacketDefinition,
@@ -78,6 +80,7 @@
     | { type: 'recordingExport'; export: SynapseLogExport }
     | { type: 'plotState'; plotState: PlotState }
     | { type: 'topicCatalog'; catalog: TopicCatalog }
+    | { type: 'oceanCommandStatus'; pending: boolean; ok: boolean; message: string }
     | { type: 'runtimeCommandStatus'; status: 'sent' | 'error'; message: string }
     | { type: 'runtimeParameterValue'; name: string; value: number }
     | { type: 'replay'; replay: ReplayState }
@@ -254,6 +257,14 @@
   }
 
   let worker: Worker | null = null;
+  let oceanEmbedded = false;
+  let oceanInstruments = false;
+  let harborTiles: Array<{ file: string; west: number; east: number; south: number; north: number }> = [];
+  let oceanIslandLanding = false;
+  let oceanWaypoints = '';
+  let oceanCommandPending = false;
+  let oceanCommandOk = true;
+  let oceanCommandMessage = '';
   let theme: ThemeName = 'dark';
   let activePage: GroundStationPage = initialGroundStationPage();
   let dashboardProfile: DashboardProfile = initialDashboardProfile();
@@ -404,24 +415,28 @@
           ? `${vehicle.localization.source} · ${vehicle.localization.fresh ? 'fresh' : 'stale'}`
           : 'no mocap source';
   $: mission = vehicle.mission;
-  // 2D map projection of the mission plan, using the same metres→percent
-  // mapping as the vehicle marker.
-  $: missionWaypoints = (mission?.waypoints ?? [])
-    .filter((wp): wp is MissionWaypoint => wp !== null)
-    .map((wp) => ({
-      ...wp,
-      mapX: clamp(50 + wp.east * 0.72, 8, 92),
-      mapY: clamp(50 - wp.north * 0.72, 8, 92)
-    }));
+  // Keep the live vehicle and the furthest uploaded waypoint in view on
+  // the local simulator map. The standalone ground station keeps its scale.
+  $: plannedWaypoints = (mission?.waypoints ?? []).filter((wp): wp is MissionWaypoint => wp !== null);
+  $: oceanMapRadius = 25 * Math.ceil(Math.max(harborTiles.length ? 80 : 50, Math.abs(pose?.xM ?? 0) + 10,
+    Math.abs(pose?.yM ?? 0) + 10, ...plannedWaypoints.map((wp) =>
+      Math.max(Math.abs(wp.east), Math.abs(wp.north)) + 10)) / 25);
+  $: mapScale = oceanEmbedded ? 42 / oceanMapRadius : 0.72;
+  $: missionWaypoints = plannedWaypoints.map((wp) => ({
+    ...wp,
+    mapX: clamp(50 + wp.east * mapScale, 8, 92),
+    mapY: clamp(50 - wp.north * mapScale, 8, 92)
+  }));
   $: missionPathPoints = missionWaypoints.map((wp) => `${wp.mapX},${wp.mapY}`).join(' ');
-  $: mapSubtitle =
-    mapViewMode === '2d'
+  $: mapSubtitle = oceanEmbedded
+    ? `Local ${format(pose?.xM)} E / ${format(pose?.yM)} N m`
+    : mapViewMode === '2d'
       ? pose
         ? `${pose.lat.toFixed(6)}, ${pose.lon.toFixed(6)}`
         : 'no fix'
       : `${vehicle.localization.source} · local ${format(pose?.xM)} / ${format(pose?.yM)} m`;
-  $: mapX = clamp(50 + (pose?.xM ?? 0) * 0.72, 8, 92);
-  $: mapY = clamp(50 - (pose?.yM ?? 0) * 0.72, 8, 92);
+  $: mapX = clamp(50 + (pose?.xM ?? 0) * mapScale, 8, 92);
+  $: mapY = clamp(50 - (pose?.yM ?? 0) * mapScale, 8, 92);
   $: yawDeg = attitude?.yawDeg ?? 0;
   $: rollDeg = attitude?.rollDeg ?? 0;
   $: pitchDeg = attitude?.pitchDeg ?? 0;
@@ -810,22 +825,64 @@
     }
   }
 
+  function sendOceanCommand(command: OceanRdd2Command, waypoints?: OceanEnu[]): void {
+    worker?.postMessage({ type: 'oceanCommand', command, waypoints });
+  }
+
+  function uploadOceanMission(): void {
+    const lines = oceanWaypoints.split('\n').map((line) => line.trim()).filter(Boolean);
+    if (lines.length === 0 || lines.length > 7) {
+      oceanCommandOk = false;
+      oceanCommandMessage = 'Enter one to seven waypoints.';
+      return;
+    }
+    const waypoints: OceanEnu[] = [];
+    for (const [index, line] of lines.entries()) {
+      const fields = line.split(',').map((field) => field.trim());
+      if (fields.length !== 3 || fields.some((field) => !field || !Number.isFinite(Number(field)))) {
+        oceanCommandOk = false;
+        oceanCommandMessage = `Line ${index + 1} must contain east, north, up in metres.`;
+        return;
+      }
+      waypoints.push([Number(fields[0]), Number(fields[1]), Number(fields[2])]);
+    }
+    sendOceanCommand('upload', waypoints);
+  }
+
   onMount(() => {
     const stored = document.documentElement.dataset.theme;
     theme = stored === 'light' ? 'light' : 'dark';
+    const parameters = new URLSearchParams(window.location.search);
+    oceanEmbedded = isOceanEmbed(parameters);
+    const chart = new AbortController();
+    if (oceanEmbedded && parameters.get('harborChart') === '1') {
+      const manifest = new URL('../assets/chart/harbor.json', window.location.href);
+      void fetch(manifest, { signal: chart.signal }).then(async (response) => {
+        if (!response.ok) return;
+        const layers: typeof harborTiles = await response.json();
+        harborTiles = layers.map(tile => ({ ...tile, file: new URL(tile.file, manifest).href }));
+      }).catch(error => {
+        if (!chart.signal.aborted) console.warn('Harbor imagery unavailable', error);
+      });
+    }
+    oceanIslandLanding = oceanEmbedded && parameters.get('islandLanding') === '1';
+    if (oceanEmbedded) showMocapView = false;
 
-    // Unlock Ground Station (hardware) features when a local backend answers on
-    // this origin; otherwise this is the display-only Viewer.
-    void detectGroundStation().then(() => {
-      void refreshAutopilotRun();
-      void refreshManualBridge();
-    });
-    const autopilotTimer = setInterval(() => void refreshAutopilotRun(), 2000);
-    const manualBridgeTimer = setInterval(() => void refreshManualBridge(), 2000);
     const keydown = (event: KeyboardEvent) => handleKeyboardRemote(event, true);
     const keyup = (event: KeyboardEvent) => handleKeyboardRemote(event, false);
-    window.addEventListener('keydown', keydown);
-    window.addEventListener('keyup', keyup);
+    let autopilotTimer: ReturnType<typeof setInterval> | undefined;
+    let manualBridgeTimer: ReturnType<typeof setInterval> | undefined;
+    if (!oceanEmbedded) {
+      // Only the standalone app probes for host hardware.
+      void detectGroundStation().then(() => {
+        void refreshAutopilotRun();
+        void refreshManualBridge();
+      });
+      autopilotTimer = setInterval(() => void refreshAutopilotRun(), 2000);
+      manualBridgeTimer = setInterval(() => void refreshManualBridge(), 2000);
+      window.addEventListener('keydown', keydown);
+      window.addEventListener('keyup', keyup);
+    }
 
     worker = new Worker(new URL('$lib/workers/comms.worker.ts', import.meta.url), { type: 'module' });
     worker.addEventListener('message', (event: MessageEvent<WorkerOut>) => {
@@ -842,6 +899,10 @@
         plotState = message.plotState;
       } else if (message.type === 'topicCatalog') {
         topicCatalog = message.catalog;
+      } else if (message.type === 'oceanCommandStatus') {
+        oceanCommandPending = message.pending;
+        oceanCommandOk = message.ok;
+        oceanCommandMessage = message.message;
       } else if (message.type === 'runtimeCommandStatus') {
         runtimeCommandStatus = message.message;
       } else if (message.type === 'runtimeParameterValue') {
@@ -854,10 +915,44 @@
       }
     });
 
-    syncKeyboardRemote(keyboardRemoteActive, keyboardRevision);
-    connect();
+    let oceanPortAccepted = false;
+    const acceptOceanPort = (event: MessageEvent) => {
+      if (event.source !== window.parent || event.origin !== window.location.origin ||
+        event.data?.type !== 'ocean-rdd2-connect' || event.ports.length !== 1) return;
+      const [port] = event.ports;
+      if (oceanPortAccepted || !worker) {
+        port.close();
+        return;
+      }
+      oceanPortAccepted = true;
+      worker.postMessage({ type: 'connectOcean', port }, [port]);
+    };
+    const oceanChannel = oceanChannelName(parameters);
+    let oceanBroadcast: BroadcastChannel | null = null;
+    let oceanHeartbeat: ReturnType<typeof setInterval> | undefined;
+    if (oceanChannel && worker) {
+      // The same messages as through the frame's port, carried both ways over the named channel.
+      const link = new MessageChannel();
+      oceanBroadcast = new BroadcastChannel(oceanChannel);
+      oceanBroadcast.onmessage = (event) => link.port1.postMessage(event.data);
+      link.port1.onmessage = (event) => oceanBroadcast?.postMessage(event.data);
+      oceanPortAccepted = true;
+      worker.postMessage({ type: 'connectOcean', port: link.port2 }, [link.port2]);
+      oceanBroadcast.postMessage({ type: 'ocean-rdd2-ready' });
+      oceanHeartbeat = setInterval(() => oceanBroadcast?.postMessage({ type: 'ocean-rdd2-ready' }), 1000);
+    } else if (oceanEmbedded) {
+      window.addEventListener('message', acceptOceanPort);
+      window.parent.postMessage({ type: 'ocean-rdd2-ready' }, window.location.origin);
+    } else {
+      syncKeyboardRemote(keyboardRemoteActive, keyboardRevision);
+      if (parameters.get('connect') !== '0') connect();
+    }
 
     return () => {
+      chart.abort();
+      clearInterval(oceanHeartbeat);
+      oceanBroadcast?.close();
+      window.removeEventListener('message', acceptOceanPort);
       clearInterval(autopilotTimer);
       clearInterval(manualBridgeTimer);
       window.removeEventListener('keydown', keydown);
@@ -902,13 +997,27 @@
     worker?.postMessage({ type: 'mavlinkConsole', text });
   }
 
+  // A simulator page that cannot hold this page in a frame (Ocean Web's isolated SITL page) opens it in its own
+  // window instead and names a same-origin BroadcastChannel to talk over.
+  function oceanChannelName(parameters: URLSearchParams): string | null {
+    const name = parameters.get('oceanChannel');
+    return name && /^ocean-gcs-[0-9a-f]{16,32}$/.test(name) && parameters.get('airframe') === 'drone' &&
+      parameters.get('connect') === '0' ? name : null;
+  }
+
+  function isOceanEmbed(parameters: URLSearchParams): boolean {
+    return (window.parent !== window || oceanChannelName(parameters) !== null) &&
+      parameters.get('airframe') === 'drone' && parameters.get('connect') === '0';
+  }
+
   function initialMapViewMode(): MapViewMode {
     if (typeof window === 'undefined') {
       return '3d';
     }
 
-    const requested = new URLSearchParams(window.location.search).get('map') as MapViewMode | null;
-    return requested && mapViewModes.includes(requested) ? requested : '3d';
+    const parameters = new URLSearchParams(window.location.search);
+    const requested = parameters.get('map') as MapViewMode | null;
+    return requested && mapViewModes.includes(requested) ? requested : isOceanEmbed(parameters) ? '2d' : '3d';
   }
 
   function initialGroundStationPage(): GroundStationPage {
@@ -1256,7 +1365,7 @@
   <meta name="description" content="electrode web ground station" />
 </svelte:head>
 
-<main class="shell">
+<main class="shell" class:ocean-shell={oceanEmbedded}>
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark">
@@ -1272,6 +1381,11 @@
     </div>
 
     <div class="header-actions">
+      {#if oceanEmbedded}
+        <button type="button" class="icon-button" aria-pressed={oceanInstruments}
+          onclick={() => oceanInstruments = !oceanInstruments}>Flight instruments</button>
+      {/if}
+      {#if !oceanEmbedded}
       <div class="airframe-switch" aria-label="Airframe dashboard">
         {#each dashboardProfiles as entry}
           <button
@@ -1286,6 +1400,7 @@
           </button>
         {/each}
       </div>
+      {/if}
       <details class="settings-menu">
         <summary class="icon-button quiet" aria-label="Settings" title="Settings">
           <Settings size={18} />
@@ -1324,7 +1439,7 @@
       <GroundStationPanel {theme} showPpm={dashboardProfile !== 'drone'} />
     {/if}
 
-    <div class="dashboard">
+    <div class="dashboard" class:ocean-layout={oceanEmbedded} class:ocean-instruments={oceanInstruments}>
 
     {#if $isGroundStation}
       <section class="panel autopilot-panel" class:hidden={dashboardProfile === 'drone'}>
@@ -1487,22 +1602,57 @@
           <span>Yaw</span>
           <strong>{format(attitude?.yawDeg, 0)} deg</strong>
         </div>
-        <div class="metric">
+        <div class="metric" class:hidden={oceanEmbedded}>
           <span>Quality</span>
           <strong>{format(vehicle.localization.quality * 100, 0)}%</strong>
         </div>
-        <div class="metric">
+        <div class="metric" class:hidden={oceanEmbedded}>
           <span>Waypoint</span>
           <strong>{mission && mission.total > 0 ? `${mission.currentSeq + 1}/${mission.total}` : '—'}</strong>
         </div>
-        <div class="metric">
+        <div class="metric" class:hidden={oceanEmbedded}>
           <span>Mission</span>
           <strong>{mission?.state ?? '—'}</strong>
         </div>
       </div>
     </section>
 
-    {#if dashboardProfile === 'drone'}
+    {#if oceanEmbedded}
+      <section class="panel telemetry-panel ocean-mission-panel">
+        <div class="panel-heading">
+          <div>
+            <h2>{oceanIslandLanding ? 'NPC drone mission' : 'RDD2 mission'}</h2>
+            <p>{vehicle.connected ? 'Live simulation telemetry' : 'Waiting for Ocean Web'}</p>
+            {#if mission?.total}
+              <p>Waypoint {mission.currentSeq + 1}/{mission.total} · {mission.state}</p>
+            {/if}
+          </div>
+          <MapPinned size={20} />
+        </div>
+        <label class="ocean-waypoints">
+          <span>Waypoints in metres, east, north, up</span>
+          <textarea
+            bind:value={oceanWaypoints}
+            rows="3"
+            placeholder={'-32, -8, 8\n-20, -5, 10'}
+            spellcheck="false"
+          ></textarea>
+        </label>
+        <div class="button-row">
+          <button type="button" class="icon-button" onclick={uploadOceanMission}
+            disabled={!vehicle.connected || oceanCommandPending}>Upload route</button>
+          <button type="button" class="icon-button primary" onclick={() => sendOceanCommand('start')}
+            disabled={!vehicle.connected || oceanCommandPending || !mission?.total || mission.state === 'active'}>Start mission</button>
+          <button type="button" class="icon-button" onclick={() => sendOceanCommand('hold')}
+            disabled={!vehicle.connected || oceanCommandPending || mission?.state !== 'active'}>Hold position</button>
+          {#if oceanIslandLanding}
+            <button type="button" class="icon-button primary" onclick={() => sendOceanCommand('land-island')}
+              disabled={!vehicle.connected || oceanCommandPending}>Land on island helipad</button>
+          {/if}
+        </div>
+        <output class:warn={!oceanCommandOk}>{oceanCommandMessage}</output>
+      </section>
+    {:else if dashboardProfile === 'drone'}
       <section class="panel telemetry-panel">
         <div class="panel-heading">
           <div>
@@ -1648,7 +1798,7 @@ vehicle built -S mocap-gnss; the default build drops injected fixes."
 
     <!-- Both airframes fly on mocap indoors, so the capture link is configured
          from either dashboard rather than only the one it was asked for on. -->
-    <section class="panel mocap-panel">
+    <section class="panel mocap-panel" class:hidden={oceanEmbedded}>
       <div class="panel-heading">
         <div>
           <h2>Mocap</h2>
@@ -1772,13 +1922,13 @@ disconnects the link."
         <div>
           <h2>Map</h2>
           <p>
-            {mapSubtitle}{dashboardProfile === 'drone' && mapViewMode === '3d'
+            {mapSubtitle}{!oceanEmbedded && dashboardProfile === 'drone' && mapViewMode === '3d'
               ? ` · ${odomSourceNote}${ghostNote}`
               : ''}
           </p>
         </div>
         <div class="map-tools">
-          {#if dashboardProfile === 'drone'}
+          {#if dashboardProfile === 'drone' && !oceanEmbedded}
             <!-- Two independent toggles, not a two-way switch: comparing the
                  sources means seeing both. Also drives Control Surfaces, so it
                  stays available in 2D. -->
@@ -1822,6 +1972,10 @@ disconnects the link."
 
       {#if mapViewMode === '2d'}
         <div class="map-canvas outdoor-map">
+          {#each harborTiles as tile (tile.file)}
+            <img class="harbor-tile" src={tile.file} alt="" draggable="false"
+              style={`left:${50 + tile.west * mapScale}%;top:${50 - tile.north * mapScale}%;width:${(tile.east - tile.west) * mapScale}%;height:${(tile.north - tile.south) * mapScale}%;`} />
+          {/each}
           <div class="map-home">HOME</div>
           {#if missionWaypoints.length > 1}
             <svg class="map-mission-path" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
@@ -1864,7 +2018,7 @@ disconnects the link."
               </g>
             </svg>
           </div>
-          <div class="map-scale">50 m</div>
+          <div class="map-scale">{oceanEmbedded ? `±${oceanMapRadius} m` : '50 m'}</div>
         </div>
       {:else}
         <IndoorScene
@@ -1887,7 +2041,7 @@ disconnects the link."
       {/if}
     </section>
 
-    <section class="panel deflect-panel">
+    <section class="panel deflect-panel" class:hidden={oceanEmbedded}>
       <div class="panel-heading">
         <div>
           <h2>Control Surfaces</h2>
@@ -2271,7 +2425,7 @@ disconnects the link."
       </div>
     </section>
 
-    <section class="panel discovery-panel">
+    <section class="panel discovery-panel" class:hidden={oceanEmbedded}>
       <div class="panel-heading">
         <div>
           <h2>Discovery</h2>
@@ -2360,6 +2514,52 @@ disconnects the link."
 </main>
 
 <style>
+  .ocean-shell { max-width: 1320px; margin: 0 auto; padding: 8px; }
+  .ocean-shell .topbar { display: flex; gap: 10px; justify-content: space-between; align-items: center; padding: 6px 10px; margin-bottom: 8px; }
+  .ocean-shell .brand-mark { width: 44px; }
+  .ocean-shell .brand-mark img { max-height: 38px; }
+  .dashboard.ocean-layout { grid-template-columns: minmax(0, 1fr) minmax(260px, 0.64fr); grid-auto-rows: auto; gap: 8px; align-items: start; }
+  .dashboard.ocean-layout > .panel { min-width: 0; height: auto; grid-row: auto; order: 0; }
+  .dashboard.ocean-layout > :not(.vehicle-panel, .map-panel, .ocean-mission-panel, .attitude-panel),
+  .dashboard.ocean-layout:not(.ocean-instruments) > .attitude-panel { display: none; }
+  .dashboard.ocean-layout > .vehicle-panel { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; }
+  .ocean-layout .vehicle-panel .panel-heading { margin: 0; }
+  .ocean-layout .vehicle-panel .metrics { flex: 1; grid-template-columns: repeat(3, minmax(0, 1fr)); min-width: min(100%, 260px); gap: 6px; }
+  .ocean-layout .vehicle-panel .metric { padding: 5px 9px; }
+  .ocean-layout .vehicle-panel .metric.hidden { display: none; }
+  .ocean-layout .vehicle-panel .metric strong { font-size: 1rem; }
+  .dashboard.ocean-layout > .map-panel { grid-column: 1; grid-row: 2; }
+  .dashboard.ocean-layout > .ocean-mission-panel { grid-column: 2; grid-row: 2; overflow: visible; }
+  .dashboard.ocean-layout > .attitude-panel { grid-column: 1 / -1; grid-row: 3; }
+  .ocean-layout .map-panel .map-canvas { position: relative; overflow: hidden; width: min(100%, 440px); height: auto; min-height: 0; aspect-ratio: 1; margin-inline: auto; }
+  .harbor-tile { position: absolute; display: block; max-width: none; pointer-events: none; }
+  .ocean-layout .ocean-mission-panel .button-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .ocean-layout .ocean-waypoints textarea { box-sizing: border-box; width: 100%; }
+
+  @media (max-width: 620px) {
+    .dashboard.ocean-layout { grid-template-columns: minmax(0, 1fr); }
+    .dashboard.ocean-layout > .ocean-mission-panel { grid-column: 1; grid-row: 3; }
+    .dashboard.ocean-layout > .attitude-panel { grid-row: 4; }
+    .ocean-shell .icon-button, .ocean-shell .map-view-control button { min-height: 44px; }
+    .ocean-layout .ocean-waypoints textarea { font-size: 16px; }
+  }
+
+  .ocean-mission-panel,
+  .ocean-waypoints {
+    display: grid;
+    gap: 8px;
+  }
+
+  .ocean-waypoints textarea {
+    border: 1px solid currentColor;
+    border-radius: 5px;
+    padding: 7px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    resize: vertical;
+  }
+
   :global(html) {
     background: #f6f7f8;
     color: #171b1f;
