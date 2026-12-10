@@ -1634,7 +1634,7 @@
           <textarea
             bind:value={oceanWaypoints}
             rows="3"
-            placeholder={'-32, -8, 8\n-20, -5, 10'}
+            placeholder="-32, -8, 8&#10;-20, -5, 10"
             spellcheck="false"
           ></textarea>
         </label>
